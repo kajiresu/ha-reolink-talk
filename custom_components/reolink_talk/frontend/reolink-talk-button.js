@@ -166,11 +166,15 @@ class ReolinkTalkButton extends HTMLElement {
       this._setVisualState("error");
     };
 
-    this._ws.onclose = () => {
+    this._ws.onclose = (event) => {
       this._teardownAudio();
       if (this._recording) {
-        this._setVisualState("error");
-        setTimeout(() => this._setVisualState("idle"), 1200);
+        if (event.code === 4004) {
+          this._setVisualState("idle");
+        } else {
+          this._setVisualState("error");
+          setTimeout(() => this._setVisualState("idle"), 1200);
+        }
       }
       this._recording = false;
     };

@@ -37,8 +37,8 @@ from homeassistant.util import slugify
 
 from .const import DOMAIN
 from .talk import (
+    LiveAdpcmEncoder,
     build_talk_config_variants,
-    ima_adpcm_encode_dvi_blocks,
     parse_talk_ability,
     send_talk_binary,
     talk_binary_payload,
@@ -51,6 +51,8 @@ _LOGGER = logging.getLogger(__name__)
 TOKEN_TTL_SECONDS = 30
 
 TOKEN_STORE_KEY = "live_talk_tokens"
+LIVE_TALK_HEARTBEAT_SECONDS = 10
+LIVE_TALK_MAX_SECONDS = 180
 
 
 def _token_store(hass: HomeAssistant) -> dict[str, tuple[str, float]]:
@@ -197,7 +199,7 @@ class ReolinkTalkLiveWebSocketView(HomeAssistantView):
             )
             return web.Response(status=401, text="invalid or expired talk token")
 
-        ws = web.WebSocketResponse(max_msg_size=0)
+        ws = web.WebSocketResponse(max_msg_size=0, heartbeat=LIVE_TALK_HEARTBEAT_SECONDS)
         await ws.prepare(request)
 
         resolved = _resolve_camera(hass, camera)
@@ -235,14 +237,10 @@ class ReolinkTalkLiveWebSocketView(HomeAssistantView):
                 return ws
 
             full_block = (int(ability.length_per_encoder) // 2) + 4
-            payload_bytes = full_block - 4
-            payload_samples = payload_bytes * 2
-            samples_per_block = payload_samples + 1  # +1 implied header sample
-            bytes_per_block_pcm = samples_per_block * 2  # s16le -> 2 bytes/sample
 
             _LOGGER.info(
-                "TalkAbility ch=%s sampleRate=%s lengthPerEncoder=%s full_block=%s pcm_bytes_per_block=%s",
-                channel, ability.sample_rate, ability.length_per_encoder, full_block, bytes_per_block_pcm,
+                "TalkAbility ch=%s sampleRate=%s lengthPerEncoder=%s full_block=%s",
+                channel, ability.sample_rate, ability.length_per_encoder, full_block,
             )
 
             # Start talk session -- same TalkConfig send/fallback dance as
@@ -281,17 +279,30 @@ class ReolinkTalkLiveWebSocketView(HomeAssistantView):
             _LOGGER.info("Live talk session started: camera=%s channel=%s enc=%s", camera, channel, enc_used.value)
             await ws.send_json({"status": "ready", "sampleRate": ability.sample_rate})
 
-            pcm_buffer = bytearray()
-            async for msg in ws:
+            encoder = LiveAdpcmEncoder(full_block)
+            deadline = time.monotonic() + LIVE_TALK_MAX_SECONDS
+            while True:
+                remaining = deadline - time.monotonic()
+                try:
+                    if remaining <= 0:
+                        raise asyncio.TimeoutError
+                    msg = await ws.receive(timeout=remaining)
+                except asyncio.TimeoutError:
+                    _LOGGER.info(
+                        "Live talk: max duration %ss reached, ending session (camera=%s)",
+                        LIVE_TALK_MAX_SECONDS,
+                        camera,
+                    )
+                    await ws.close(code=4004, message=b"max talk duration reached")
+                    break
+
+                if msg.type in (WSMsgType.CLOSE, WSMsgType.CLOSING, WSMsgType.CLOSED):
+                    break
                 if msg.type == WSMsgType.BINARY:
-                    pcm_buffer += msg.data
-                    while len(pcm_buffer) >= bytes_per_block_pcm:
-                        chunk = bytes(pcm_buffer[:bytes_per_block_pcm])
-                        del pcm_buffer[:bytes_per_block_pcm]
-                        adpcm_block = ima_adpcm_encode_dvi_blocks(chunk, full_block_size=full_block)
-                        if not adpcm_block:
-                            continue
-                        for payload, _n in talk_binary_payload(adpcm_block, full_block, blocks_per_payload=1):
+                    for adpcm_block in encoder.feed(msg.data):
+                        for payload, _n in talk_binary_payload(
+                            adpcm_block, full_block, blocks_per_payload=1
+                        ):
                             await send_talk_binary(bc, channel, payload, enc_type=enc_used)
                 elif msg.type == WSMsgType.ERROR:
                     _LOGGER.warning("Live talk WS error: %s", ws.exception())

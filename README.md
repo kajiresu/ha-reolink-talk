@@ -1,8 +1,8 @@
 # ha-reolink-talk
 
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://github.com/hacs/integration)
-[![GitHub release](https://img.shields.io/github/v/release/matthewholm/ha-reolink-talk)](https://github.com/matthewholm/ha-reolink-talk/releases)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/matthewholm/ha-reolink-talk/blob/main/LICENSE)
+[![GitHub release](https://img.shields.io/github/v/release/kajiresu/ha-reolink-talk)](https://github.com/kajiresu/ha-reolink-talk/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/kajiresu/ha-reolink-talk/blob/main/LICENSE)
 
 Two-way audio for Reolink cameras in Home Assistant, including cameras behind a Reolink Home Hub or NVR. Everything runs inside Home Assistant's own HTTP server, so there is no separate process, no extra port and no reverse proxy.
 
@@ -24,7 +24,7 @@ This integration speaks the Baichuan binary protocol directly from Home Assistan
 ## Features
 
 * Native `HomeAssistantView` HTTP and WebSocket endpoints, registered on HA's own web server.
-* IMA/DVI-4 ADPCM encoding in Python, matched to whatever the camera advertises in `TalkAbility` (`length_per_encoder`, sample rate).
+* Stateful IMA/DVI-4 ADPCM encoding in Python, matched to whatever the camera advertises in `TalkAbility` (`length_per_encoder`, sample rate).
 * Config flow setup through the UI. No YAML, no IP addresses, no channel numbers to hand-edit.
 * One `media_player` entity per camera channel for TTS and file playback.
 * A Lovelace element, `reolink-talk-button`, served by the integration and registered as a Lovelace resource automatically. No manual file copying, no resource to add by hand.
@@ -47,7 +47,7 @@ This integration speaks the Baichuan binary protocol directly from Home Assistan
 ### 1. Install
 
 Pick one:
-* **HACS** — add this repo as a custom repository (`https://github.com/matthewholm/ha-reolink-talk`, category **Integration**), then install **Reolink Talk (Two-Way Audio + Live Talk)**.
+* **HACS** — add this repo as a custom repository (`https://github.com/kajiresu/ha-reolink-talk`, category **Integration**), then install **Reolink Talk (Two-Way Audio + Live Talk)**.
 
 * **Manually** — copy `custom_components/reolink_talk/` into your `config/custom_components/` directory
 
@@ -96,7 +96,7 @@ elements:
       left: 10%
 ```
 
-Tap once to start, tap again to stop. The button changes colour for idle, connecting, live and error.
+Tap once to start, tap again to stop. The button changes colour for idle, connecting, live and error. Sessions also end automatically after three minutes, so the camera is released if a phone loses its connection.
 
 Bottom left keeps the button clear of `advanced-camera-card`'s PTZ controls, which usually sit centred at the bottom. Adjust `bottom` and `left` to suit your own layout.
 
@@ -117,7 +117,7 @@ Talk sessions are negotiated over these Baichuan command IDs:
 
 ### Audio path
 
-Audio is encoded as IMA/DVI-4 ADPCM in blocks sized from the camera's advertised `length_per_encoder`, then wrapped in Reolink's `BcMedia` framing (`bw10` magic plus a block-size header) and sent as `202` payloads.
+Audio is encoded as stateful IMA/DVI-4 ADPCM in blocks sized from the camera's advertised `length_per_encoder`, then wrapped in Reolink's `BcMedia` framing (`bw10` magic plus a block-size header) and sent as `202` payloads.
 
 For live talk, the browser captures mic audio via `getUserMedia` and `AudioContext`, downsamples to 16 kHz mono PCM16, and streams it over a WebSocket to `/api/reolink_talk/live_ws`. That endpoint encodes each block to ADPCM and forwards it to the camera as it arrives.
 
@@ -129,7 +129,7 @@ A `421` from `TalkConfig` (or a `400` or `422`) means a previous session on that
 
 | Symptom | Cause |
 |---------|-------|
-| The button doesn't render at all | Cached frontend. Hard-reload the browser, or clear the frontend cache in the Companion App. |
+| The button doesn't render at all | In storage-mode dashboards, the integration versions the resource URL when its content changes. For YAML-mode resources, hard-reload the browser or clear the frontend cache in the Companion App after an update. |
 | The button shows "Configuration error" after a hard reload on iOS | The element didn't finish registering before the card rendered. Check that `/reolink_talk/reolink-talk-button.js` is listed under **Settings → Dashboards → ⋮ → Resources**, then clear the frontend cache in the Companion App. |
 | "unknown camera" in the WebSocket response | Wrong slug in `camera:`. The error message lists every valid one. |
 | "undefined is not an object (evaluating 'navigator.mediaDevices.getUserMedia')" | Not a valid HTTPS origin. See [Limitations](#limitations). |

@@ -530,6 +530,58 @@ def ima_adpcm_encode_dvi_blocks(pcm_s16le: bytes, *, full_block_size: int) -> by
     return bytes(out)
 
 
+class LiveAdpcmEncoder:
+    """Encode live PCM while carrying ADPCM state across blocks."""
+
+    def __init__(self, full_block_size: int) -> None:
+        if full_block_size < 8:
+            raise ValueError("full_block_size too small")
+        self.full_block_size = full_block_size
+        self.payload_samples = (full_block_size - 4) * 2
+        self._predictor = 0
+        self._step_index = 0
+        self._primed = False
+        self._pending: list[int] = []
+        self._pending_bytes = b""
+
+    def feed(self, pcm_s16le: bytes) -> list[bytes]:
+        """Buffer PCM and return each complete ADPCM block."""
+        data = self._pending_bytes + pcm_s16le
+        usable = len(data) - (len(data) % 2)
+        self._pending_bytes = data[usable:]
+        if usable:
+            self._pending.extend(struct.unpack("<" + "h" * (usable // 2), data[:usable]))
+
+        blocks: list[bytes] = []
+        while True:
+            if not self._primed:
+                if len(self._pending) < self.payload_samples + 1:
+                    break
+                self._predictor = self._pending.pop(0)
+                self._primed = True
+            if len(self._pending) < self.payload_samples:
+                break
+
+            samples = self._pending[: self.payload_samples]
+            del self._pending[: self.payload_samples]
+            blocks.append(self._encode_block(samples))
+        return blocks
+
+    def _encode_block(self, samples: list[int]) -> bytes:
+        block = bytearray(struct.pack("<hBB", self._predictor, self._step_index, 0))
+        nibble_accumulator = None
+        for sample in samples:
+            nibble, self._predictor, self._step_index = _ima_encode_nibble(
+                sample, self._predictor, self._step_index
+            )
+            if nibble_accumulator is None:
+                nibble_accumulator = nibble
+            else:
+                block.append((nibble_accumulator & 0xF) | ((nibble & 0xF) << 4))
+                nibble_accumulator = None
+        return bytes(block)
+
+
 async def send_talk_binary(
     bc,  # reolink_aio.baichuan.Baichuan
     channel: int,
